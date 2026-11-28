@@ -1,13 +1,9 @@
 name: Deploy AWS Lab
 on:
+  push:
+    branches: [main]
+    paths: ['deploy/aws-lab.json']
   workflow_dispatch:
-    inputs:
-      backend_image:
-        description: Backend GHCR digest reference
-        required: true
-      frontend_image:
-        description: Frontend GHCR digest reference
-        required: true
 permissions:
   contents: read
 concurrency:
@@ -17,22 +13,20 @@ jobs:
   deploy:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment: aws-lab
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@v4
-      - name: Validate release references
-        env:
-          BE_IMAGE: ${{ inputs.backend_image }}
-          FE_IMAGE: ${{ inputs.frontend_image }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          pattern='^ghcr.io/[a-z0-9._/-]+@sha256:[a-f0-9]{64}$'
-          [[ "$BE_IMAGE" =~ $pattern && "$FE_IMAGE" =~ $pattern ]]
-          printf 'BACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n' "$BE_IMAGE" "$FE_IMAGE" > candidate.env
+      - name: Validate reviewed manifest
+        run: bash scripts/validate-release.sh deploy/aws-lab.json
+      - name: Save requested release
+        uses: actions/upload-artifact@v4
+        with:
+          name: requested-release
+          path: deploy/aws-lab.json
+          retention-days: 30
       - name: Configure AWS credentials from IAM user keys
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -46,7 +40,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          runner_ip=$(curl --fail --silent https://checkip.amazonaws.com)
+          runner_ip=$(curl -4 --fail --silent --show-error --max-time 20 https://checkip.amazonaws.com)
           IFS=. read -r -a octets <<< "$runner_ip"
           [[ ${#octets[@]} == 4 ]]
           for octet in "${octets[@]}"; do
@@ -78,6 +72,13 @@ jobs:
           scp -i ~/.ssh/lab_key -o StrictHostKeyChecking=yes candidate.env "ubuntu@$VM_HOST:/opt/url-shortener/candidate.env"
           ssh -i ~/.ssh/lab_key -o StrictHostKeyChecking=yes "ubuntu@$VM_HOST" \
             'bash /opt/url-shortener/scripts/deploy.sh /opt/url-shortener/candidate.env'
+      - name: Write deployment result
+        if: always()
+        env:
+          DEPLOY_STATUS: ${{ job.status }}
+        shell: bash
+        run: |
+          printf 'Release request: `%s`\nJob status before cleanup: `%s`\n' "$GITHUB_SHA" "$DEPLOY_STATUS" >> "$GITHUB_STEP_SUMMARY"
       - name: Remove runner SSH rule
         if: always() && steps.firewall.outputs.rule_id != ''
         env:
@@ -88,4 +89,3 @@ jobs:
         if: always()
         shell: bash
         run: rm -f ~/.ssh/lab_key
-
