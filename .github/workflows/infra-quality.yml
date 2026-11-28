@@ -14,6 +14,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Validate release manifest when present
+        shell: bash
+        run:  |
+          set -euo pipefail
+          if [[ -f deploy/aws-lab.json ]]; then
+            bash scripts/validate-release.sh deploy/aws-lab.json
+          fi
       - name: Check shell syntax
         shell: bash
         run: |
